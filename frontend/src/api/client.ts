@@ -65,6 +65,9 @@ export interface GeometryPiece {
 
 export interface Slice {
   key: string;
+  is_projection?: boolean;
+  projection_state?: 'confirmed' | 'tentative';
+  meeting_uid?: string;
   event_uid: string;
   event_no: number;
   calendar_id: number;
@@ -116,6 +119,7 @@ export interface DayPayload {
   date: string;
   anomalies: Anomaly[];
   slices: Slice[];
+  projection_slices?: Slice[];
   layout: {
     items: Array<Record<string, unknown>>;
     groups: LayoutGroup[];
@@ -184,6 +188,162 @@ export class ApiClientError extends Error {
   get errorCode(): string | undefined {
     return (this.detail as { error?: string } | null)?.error;
   }
+}
+
+export interface MeetingUserInfo {
+  id: number;
+  username: string;
+  display_name: string;
+}
+
+export interface MeetingTimeView {
+  revision_no: number;
+  title: string;
+  description: string;
+  zone_id: string;
+  start_utc_min: number;
+  end_utc_min: number;
+  start_local_label: string | null;
+  end_local_label: string | null;
+  start_utc_label: string;
+  end_utc_label: string;
+  time_window_key: string;
+  created_at?: string | null;
+}
+
+export interface MeetingContent extends MeetingTimeView {
+  meeting_uid: string;
+  status: 'open' | 'canceled';
+  show_attendee_list: boolean;
+  time_revision_no: number;
+  participation_version: number;
+  restored_from_uid: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export type ResponseStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'needs_reanswer'
+  | 'revoked'
+  | 'canceled';
+
+export interface ResponseView {
+  status: ResponseStatus;
+  response_version: number;
+  time_revision_id?: number | null;
+  time_revision_no: number | null;
+  time_window_key: string | null;
+  note: string;
+  source: string;
+  responded_at: string | null;
+}
+
+export interface SeatView {
+  seat_id: number;
+  seat_epoch: number;
+  status: 'active' | 'removed';
+  user: MeetingUserInfo;
+  response: ResponseView;
+  invited_participation_version: number;
+}
+
+export interface ProjectionView {
+  state: 'confirmed' | 'tentative' | 'declined' | 'removed' | 'canceled' | 'projected_pending';
+  time_revision_id: number | null;
+  time_window_key: string | null;
+  start_utc_min: number | null;
+  end_utc_min: number | null;
+  updated_at?: string | null;
+}
+
+export interface AttendanceSummary {
+  invited: number;
+  accepted: number;
+  declined: number;
+  pending: number;
+  needs_reanswer: number;
+}
+
+export interface MeetingNotice {
+  id: number;
+  kind: string;
+  meeting_id: number;
+  text: string;
+  read: boolean;
+  created_at: string | null;
+}
+
+export interface HostMeetingView {
+  role: 'host';
+  meeting: MeetingContent;
+  time_history: MeetingTimeView[];
+  participation_history: Array<{ revision_no: number; change: string; created_at: string | null }>;
+  attendance: SeatView[];
+  attendance_summary: AttendanceSummary;
+  needs_reanswer: string[];
+  removed_seats: SeatView[];
+  response_history: Array<ResponseView & { user: MeetingUserInfo; seat_epoch: number | null }>;
+  now: string;
+}
+
+export interface InviteeMeetingView {
+  role: 'invitee';
+  meeting: MeetingContent;
+  my_seat: {
+    seat_id: number | null;
+    seat_epoch: number | null;
+    status: 'active' | 'removed' | null;
+    user: MeetingUserInfo;
+    response: ResponseView;
+  };
+  my_response_history: ResponseView[];
+  projection: ProjectionView | null;
+  time_history: MeetingTimeView[];
+  notices: MeetingNotice[];
+  attendee_list: MeetingUserInfo[] | null;
+  attendee_summary: AttendanceSummary | null;
+}
+
+export type MeetingView = HostMeetingView | InviteeMeetingView;
+
+export interface MyMeetingsResponse {
+  hosted: HostMeetingView[];
+  invited: InviteeMeetingView[];
+  todo: {
+    needs_reanswer: Array<{ meeting_uid: string; title: string; time_revision_no: number }>;
+    awaiting_response: Array<{ meeting_uid: string; title: string; time_revision_no: number }>;
+    canceled_invitations: Array<{ meeting_uid: string; title: string }>;
+    removed_seats: Array<{ meeting_uid: string; title: string; seat_epoch: number }>;
+    projections: Array<{ meeting_uid: string; title: string; projection: ProjectionView }>;
+  };
+}
+
+export interface MeetingCreateBody {
+  title: string;
+  description?: string;
+  zone_id: string;
+  start: LocalTimeInput;
+  end: LocalTimeInput;
+  invitee_usernames: string[];
+  show_attendee_list: boolean;
+  operation_id?: string;
+}
+
+export interface MeetingUpdateBody {
+  title?: string;
+  description?: string;
+  zone_id?: string;
+  start?: LocalTimeInput;
+  end?: LocalTimeInput;
+  add_invitees?: string[];
+  remove_invitees?: string[];
+  show_attendee_list?: boolean;
+  expected_time_revision_no?: number;
+  expected_participation_version?: number;
+  operation_id?: string;
 }
 
 export function newOperationId(): string {
@@ -308,4 +468,37 @@ export const api = {
       `/calendar/day-layout?${p.toString()}`,
     );
   },
+
+  // ---- 会议邀请 / 出席响应 ----
+  meetings: () => request<MyMeetingsResponse>('GET', '/meetings'),
+  meeting: (uid: string) => request<MeetingView>('GET', `/meetings/${uid}`),
+  attendance: (uid: string) => request<HostMeetingView>('GET', `/meetings/${uid}/attendance`),
+  createMeeting: (body: MeetingCreateBody, opId?: string) =>
+    request<HostMeetingView & { operation_id: string }>('POST', '/meetings', body, opId ?? body.operation_id),
+  updateMeeting: (uid: string, body: MeetingUpdateBody, opId?: string) =>
+    request<HostMeetingView & { operation_id: string }>('PATCH', `/meetings/${uid}`, body, opId ?? body.operation_id),
+  cancelMeeting: (
+    uid: string,
+    body: { expected_time_revision_no?: number; expected_participation_version?: number; operation_id?: string },
+  ) => request<HostMeetingView & { operation_id: string }>('POST', `/meetings/${uid}/cancel`, body, body.operation_id),
+  recreateMeeting: (uid: string, opId: string) =>
+    request<HostMeetingView & { operation_id: string }>('POST', `/meetings/${uid}/recreate`, { operation_id: opId }, opId),
+  respondMeeting: (
+    uid: string,
+    body: {
+      decision: 'pending' | 'accepted' | 'declined';
+      seen_time_revision_no: number;
+      expected_response_version?: number;
+      note?: string;
+      operation_id: string;
+    },
+  ) => request<InviteeMeetingView & { operation_id: string }>('POST', `/meetings/${uid}/responses`, body, body.operation_id),
+  projectionAction: (uid: string, action: 'create' | 'delete', opId: string) =>
+    request<InviteeMeetingView & { operation_id: string }>(
+      'POST',
+      `/meetings/${uid}/projection`,
+      { action, operation_id: opId },
+      opId,
+    ),
+  readMeetingNotices: (uid: string) => request<{ ok: boolean; marked: number }>('POST', `/meetings/${uid}/notices/read`),
 };

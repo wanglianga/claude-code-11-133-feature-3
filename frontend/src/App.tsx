@@ -26,6 +26,7 @@ import CalendarGrid from './components/CalendarGrid';
 import EventModal, { type ModalState } from './components/EventModal';
 import AmbiguousChoiceDialog from './components/AmbiguousChoiceDialog';
 import Diagnostics, { type DiffRecord } from './components/Diagnostics';
+import MeetingPanel from './components/MeetingPanel';
 
 interface Toast {
   id: number;
@@ -49,6 +50,7 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
   const [lastDiff, setLastDiff] = useState<DiffRecord | null>(null);
+  const [meetingOpen, setMeetingOpen] = useState(false);
   // 拖拽/改结束落到回拨重复窗口时，等待用户明确选择早一次/晚一次
   const [pendingChoice, setPendingChoice] = useState<{
     kind: 'move' | 'resize';
@@ -371,6 +373,9 @@ export default function App() {
               显示时区 <b>{zoneId}</b>（切换只改投影） · 事件以 UTC 整数分钟存储于 PostgreSQL
             </span>
             <span className="spacer" />
+            <button className="hint-pill" onClick={() => setMeetingOpen(true)} title="会议邀请与出席响应（分域修订）">
+              ✉️ 会议邀请
+            </button>
             <button className="hint-pill" onClick={jumpToScenario} title="加载题目规定的锚点场景日">
               🎯 跳转 2026-01-01 锚点场景
             </button>
@@ -415,6 +420,18 @@ export default function App() {
           candidates={pendingChoice.candidates}
           onChoose={choosePending}
           onCancel={() => setPendingChoice(null)}
+        />
+      )}
+
+      {meetingOpen && (
+        <MeetingPanel
+          table={table}
+          defaultZoneId={zoneId}
+          onClose={() => {
+            setMeetingOpen(false);
+            void loadGrid();
+          }}
+          notify={notify}
         />
       )}
 

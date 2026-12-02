@@ -26,7 +26,9 @@ def _truncate_tables():
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE operations, sessions, events, calendars, users "
+                "TRUNCATE TABLE meeting_notices, meeting_projections, meeting_response_revisions, "
+                "meeting_seats, meeting_participation_revisions, meeting_time_revisions, meetings, "
+                "operations, sessions, events, calendars, users "
                 "RESTART IDENTITY CASCADE"
             )
         )

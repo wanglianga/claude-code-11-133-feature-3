@@ -74,12 +74,14 @@ export default function CalendarGrid(p: Props) {
             const visibleSlices = d.slices.filter((s) => calendarById.get(s.calendar_id)?.is_visible !== false);
             const visibleDay = { ...d, slices: visibleSlices };
             const report = dayLayoutReport(visibleDay);
+            const projSlices = d.projection_slices ?? [];
             return (
               <DayColumn
                 key={d.date}
                 dateStr={d.date}
                 day={visibleDay}
                 report={report}
+                projectionSlices={projSlices}
                 calendarById={calendarById}
                 eventById={eventById}
                 conflictUids={conflictUids}

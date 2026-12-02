@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from . import tzengine as tz
 from .layout import LayoutItem, layout_day, validate_layout_no_occlusion
-from .models import Calendar, Event, User
+from .models import Calendar, Event, Meeting, MeetingProjection, User
 from .schemas import EventCreate, EventMove, EventUpdate, LocalTimeInput
 
 
@@ -296,6 +296,36 @@ def _events_in_utc_window(db: Session, user: User, utc_lo: int, utc_hi: int, cal
     return list(db.scalars(stmt).all())
 
 
+def _projection_rows(db: Session, user: User, utc_lo: int, utc_hi: int) -> list[dict[str, Any]]:
+    """受邀者已接受会议的个人只读占位（state=confirmed 为确定，tentative 为待确认）。
+
+    同一会议至多一条投影；改期后旧确定占位退出、只剩新时间的待确认占位。
+    """
+    rows = db.execute(
+        select(MeetingProjection, Meeting)
+        .join(Meeting, MeetingProjection.meeting_id == Meeting.id)
+        .where(MeetingProjection.user_id == user.id)
+        .where(MeetingProjection.state.in_(("confirmed", "tentative")))
+        .where(MeetingProjection.end_utc_min > utc_lo, MeetingProjection.start_utc_min < utc_hi)
+    ).all()
+    out: list[dict[str, Any]] = []
+    for proj, meeting in rows:
+        if proj.start_utc_min is None or proj.end_utc_min is None:
+            continue
+        out.append(
+            {
+                "uid": f"proj-{meeting.uid}",
+                "meeting_uid": meeting.uid,
+                "title": meeting.title,
+                "state": proj.state,
+                "start_utc_min": proj.start_utc_min,
+                "end_utc_min": proj.end_utc_min,
+                "time_revision_no": meeting.time_revision_no,
+            }
+        )
+    return out
+
+
 def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -> dict[str, Any]:
     def rel(p: tz.GeometryPiece) -> dict[str, Any]:
         d = p.to_dict()
@@ -326,7 +356,8 @@ def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -
 
 
 def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Zone,
-                      date_str: str, events: list[Event], calendars: dict[int, Calendar]) -> dict[str, Any]:
+                      date_str: str, events: list[Event], calendars: dict[int, Calendar],
+                      projections: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     day_start_abs, day_end_abs = tz.day_wall_bounds(date_str, table)
     slices: list[dict[str, Any]] = []
     for ev in events:
@@ -338,6 +369,38 @@ def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Z
             continue
         slices.append(_slice_dict(sl, day_start_abs, ev, cal))
 
+    # 会议个人只读占位（受邀者投影）：作为独立布局项参与分栏，但不与日历事件混淆
+    projection_slices: list[dict[str, Any]] = []
+    for pr in projections or []:
+        sl = tz.slice_event_to_day(pr["uid"], pr["start_utc_min"], pr["end_utc_min"], zone, date_str)
+        if sl is None:
+            continue
+        projection_slices.append(
+            {
+                "key": f"{pr['uid']}@{sl.date}",
+                "event_uid": pr["uid"],
+                "event_no": -(len(projection_slices) + 1),
+                "calendar_id": 0,
+                "calendar_name": "会议占位",
+                "color": "#64748b",
+                "title": f"〔会议占位·{pr['state']}〕{pr['title']}",
+                "description": "",
+                "created_zone_id": zone.id,
+                "revision": pr["time_revision_no"],
+                "date": sl.date,
+                "start_utc_min": sl.start_utc_min,
+                "end_utc_min": sl.end_utc_min,
+                "start_local_min": sl.start_local_min - day_start_abs,
+                "end_local_min": sl.end_local_min - day_start_abs,
+                "layout_start": sl.layout_start - day_start_abs,
+                "layout_end": sl.layout_end - day_start_abs,
+                "geometry": [],
+                "is_projection": True,
+                "projection_state": pr["state"],
+                "meeting_uid": pr["meeting_uid"],
+            }
+        )
+
     items = [
         LayoutItem(
             key=s["key"],
@@ -348,6 +411,16 @@ def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Z
             title=s["title"],
         )
         for s in slices
+    ] + [
+        LayoutItem(
+            key=s["key"],
+            event_uid=s["event_uid"],
+            event_no=s["event_no"],
+            start=s["layout_start"],
+            end=s["layout_end"],
+            title=s["title"],
+        )
+        for s in projection_slices
     ]
     report = layout_day(items)
     problems = validate_layout_no_occlusion(report)
@@ -358,6 +431,7 @@ def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Z
         "day_end_local_min": 1440,
         "anomalies": anomalies,
         "slices": slices,
+        "projection_slices": projection_slices,
         "layout": report,
         "layout_problems": problems,
     }
@@ -384,6 +458,7 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
     utc_lo = min(w0 - seg.offset_min for seg in zone.segments)
     utc_hi = max(w1 - seg.offset_min for seg in zone.segments)
     events = _events_in_utc_window(db, user, utc_lo, utc_hi, calendar_id)
+    projections = _projection_rows(db, user, utc_lo, utc_hi) if calendar_id is None else []
     cal_ids = {e.calendar_id for e in events}
     calendars = {
         c.id: c for c in db.scalars(select(Calendar).where(Calendar.id.in_(cal_ids or [0]))).all()
@@ -392,7 +467,9 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
     day_payloads: list[dict[str, Any]] = []
     cur = d0
     for _ in range(days):
-        day_payloads.append(build_day_payload(db, user, table, zone, cur.isoformat(), events, calendars))
+        day_payloads.append(
+            build_day_payload(db, user, table, zone, cur.isoformat(), events, calendars, projections)
+        )
         cur += timedelta(days=1)
 
     # UTC 真实交叠冲突对（半开，终点==起点不算）

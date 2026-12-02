@@ -253,9 +253,43 @@ def seed_all(reset: bool = False) -> dict[str, int]:
             "calendars": db.query(Calendar).count(),
             "events": db.query(Event).count(),
         }
+        counts["meetings"] = _seed_meetings(db, ana, bo, chen)
         return counts
     finally:
         db.close()
+
+
+def _seed_meetings(db, ana: User, bo: User, chen: User) -> int:
+    """幂等种子：一个进行中的邀请 + 一个已取消的邀请（示意「取消后只读/须新建」）。"""
+    from . import meeting_service as ms
+    from .models import Meeting
+    from .schemas import MeetingCreate, LocalTimeInput
+
+    # 只播种一次：若库里已有主办人 ana 的会议则跳过（保证 seed 幂等）
+    already = db.query(Meeting).filter(Meeting.owner_id == ana.id).count()
+    if already:
+        return db.query(Meeting).count()
+
+    zone = "FIC-ALPHA"
+    start = LocalTimeInput(date=SPECIAL_DATE, minute_of_day=10 * 60)
+    end = LocalTimeInput(date=SPECIAL_DATE, minute_of_day=11 * 60)
+    payload = MeetingCreate(
+        title="种子邀请｜跨区季度同步（Ana 主办）",
+        description="用于演示邀请/出席响应：改期后需重答、移人再加回不复活、取消后只读。",
+        zone_id=zone,
+        start=start,
+        end=end,
+        invitee_usernames=[bo.username, chen.username],
+        show_attendee_list=True,
+    )
+    meeting, _ = ms.create_meeting(db, ana, payload)
+
+    # bo 先接受（作为「昨天已接受」的初始状态），chen 保持待定
+    seen_no = meeting.time_revision_no
+    seat = ms.find_active_seat(db, meeting, bo.id)
+    if seat is not None:
+        ms.respond(db, bo, meeting.uid, "accepted", seen_no, None, "提前接受，等待其他同事")
+    return db.query(Meeting).count()
 
 
 def main() -> None:

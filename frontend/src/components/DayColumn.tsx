@@ -38,6 +38,7 @@ interface Props {
   onEdit: (ev: EventInfo) => void;
   onMove: (uid: string, date: string, startMin: number) => void;
   onResize: (uid: string, date: string, endMin: number) => void;
+  projectionSlices?: import('../api/client').Slice[];
 }
 
 export default function DayColumn(p: Props) {
@@ -211,6 +212,20 @@ export default function DayColumn(p: Props) {
           />
         );
       })}
+
+      {/* 会议个人只读占位（受邀者投影）：不可拖动、不可编辑 */}
+      {(p.projectionSlices ?? []).map((s) => (
+        <div
+          key={s.key}
+          className={`projection-block ${s.projection_state === 'tentative' ? 'tentative' : ''}`}
+          style={{ top: `${s.layout_start * PX_PER_MIN}px`, height: `${Math.max(22, (s.layout_end - s.layout_start) * PX_PER_MIN)}px` }}
+          title={`${s.title}\n只读占位（${s.projection_state === 'tentative' ? '待确认：改期后新时间仅待确认' : '确定'}）\n同一会议只占一个；删除投影 ≠ 拒绝`}
+        >
+          <span className="pb-tag">{s.projection_state === 'tentative' ? '待确认占位' : '会议占位'}</span>
+          <div className="pb-title">{s.title}</div>
+          <div className="pb-time">{minToHHMM(s.start_local_min)}–{s.end_local_min >= 1440 ? '24:00' : minToHHMM(s.end_local_min)}</div>
+        </div>
+      ))}
 
       {/* 框选创建预览 */}
       {createDrag && (

@@ -86,3 +86,77 @@ class OperationQueryResponse(BaseModel):
     kind: str
     status_code: int
     response: dict | list | None = None
+
+
+# ---------------------------------------------------------------------------
+# 会议邀请 / 出席响应
+# ---------------------------------------------------------------------------
+
+class MeetingCreate(BaseModel):
+    """主办人新建邀请：控制标题、起止、受邀名单与名单可见性。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=10000)
+    zone_id: str = Field(description="主办人创作时区（虚构偏移表）")
+    start: LocalTimeInput
+    end: LocalTimeInput
+    invitee_usernames: list[str] = Field(default_factory=list, max_length=200)
+    show_attendee_list: bool = True
+    calendar_id: int | None = None
+    operation_id: str | None = None
+
+
+class MeetingUpdate(BaseModel):
+    """主办人修改：标题/起止/名单/名单可见性。
+
+    * 标题、描述变化 -> 仅产生新时间版本，但不使既有时间答复失效；
+    * 起止变化 -> 产生新时间版本，并把针对旧时间窗的当前答复降级为
+      needs_reanswer（历史保留）；
+    * 名单变化 -> 产生新的参与版本；被移出者撤销当前响应资格，
+      重新加入另发新邀请身份（新 seat）。
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=10000)
+    zone_id: str | None = None
+    start: LocalTimeInput | None = None
+    end: LocalTimeInput | None = None
+    add_invitees: list[str] = Field(default_factory=list, max_length=200)
+    remove_invitees: list[str] = Field(default_factory=list, max_length=200)
+    show_attendee_list: bool | None = None
+    expected_time_revision_no: int | None = Field(
+        default=None, description="提交所见的会议时间版本号（改标题/时间时用于乐观冲突判断）"
+    )
+    expected_participation_version: int | None = Field(
+        default=None, description="提交所见的参与版本号（改名单/取消时用于乐观冲突判断）"
+    )
+    operation_id: str | None = None
+
+
+class MeetingRespond(BaseModel):
+    """受邀者答复（只能答复自己）。所有提交携带请求号 + 所见时间版本号。"""
+
+    decision: Literal["pending", "accepted", "declined"]
+    seen_time_revision_no: int = Field(description="答复所绑定/所见的会议时间版本号")
+    expected_response_version: int | None = Field(
+        default=None, description="个人响应版本 CAS；别人答复不会改动你的版本"
+    )
+    note: str = Field(default="", max_length=2000)
+    operation_id: str | None = None
+
+
+class MeetingCancel(BaseModel):
+    expected_time_revision_no: int | None = None
+    expected_participation_version: int | None = None
+    operation_id: str | None = None
+
+
+class MeetingProjectionAction(BaseModel):
+    action: Literal["create", "delete"]
+    operation_id: str | None = None
+
+
+class MeetingRecreate(BaseModel):
+    """取消后恢复：必须新建邀请（不会复活原邀请的旧答复）。"""
+
+    operation_id: str | None = None
